@@ -3999,7 +3999,10 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
 
     Args:
         action: open (start the chat) | human (ask for a human until one is on the line) | send (a message; returns the
-            answer) | read (what came in meanwhile; a human can take minutes) | close.
+            answer) | read (what came in meanwhile; a human can take minutes) | stay (stay on the
+            line for wait_s seconds: presses the keep-alive buttons itself and, when the person goes quiet, sends `text` as
+            a nudge) | close. Every wait presses "Weiter chatten" and the agent's "continue?" Ja button by itself, because
+            AliExpress closes the chat after about 5 minutes without a click.
         text: the message for `send`. Plain text, one message per call (long texts are fine; the chat takes ~2000 characters).
         wait_s: how long `send` and `read` wait for the other side.
     """
@@ -4017,10 +4020,13 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
             r = support.chat_send(text.strip(), float(wait_s))
         elif action == "read":
             r = support.chat_read(float(wait_s))
+        elif action == "stay":
+            r = support.chat_press("", float(wait_s), nudge=text.strip() or
+                                   "Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
         elif action == "close":
             return support.chat_close()
         else:
-            return "action must be open, human, send, read or close."
+            return "action must be open, human, send, read, stay or close."
     except Exception as e:
         return f"Support chat: {e}"
     head = f"[talking to: {r['talking_to']} | human on the line: {'yes' if r['human'] else 'no'}]"
