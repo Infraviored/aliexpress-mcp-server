@@ -35,3 +35,9 @@ def test_tools_refuse_without_an_open_chat(monkeypatch):
             assert "chat_open" in str(e)
         else:
             raise AssertionError("expected RuntimeError")
+
+
+def test_stay_needs_open_chat():
+    import pytest, support
+    with pytest.raises(RuntimeError):
+        support.chat_press("", 1)

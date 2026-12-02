@@ -226,6 +226,70 @@ def _press_if(page, label: str) -> bool:
     return False
 
 
+PING_S = 45  # a single dot, so the platform sees us as present while the agent is silent
+
+# Buttons that keep the chat alive: the agent's "continue with this topic?" and the "keep chatting" reminder.
+_KEEPALIVE = ("Weiter chatten", "Ja")
+
+
+def _yes_ok(page) -> bool:
+    """Ja is right for "continue with this topic?" and for "is it about this order?" when the order is the Tesla film."""
+    try:
+        t = page.locator(".Message").last.inner_text() or ""
+    except Exception:
+        return False
+    return "weiterhin" in t or ("Anfrage zu dieser Bestellung" in t and "Tesla" in t)
+
+
+def _auto_press(page) -> list[str]:
+    """Click what AliExpress waits for, or it closes the chat "for no answer" after about 5 minutes."""
+    pressed = []
+    try:  # "Willkommen zurück. Bitte aktualisieren Sie die aktuelle Seite" blocks the input until confirmed
+        dlg = page.locator(".Popup.active").get_by_text("Bestimmen", exact=True)
+        if dlg.count():
+            dlg.first.click(timeout=2000)
+            pressed.append("Bestimmen")
+    except Exception:
+        pass
+    for label in _KEEPALIVE:
+        loc = page.get_by_text(label, exact=True)
+        try:
+            n = loc.count()
+            if n and (label != "Ja" or _yes_ok(page)):
+                loc.last.click(timeout=2000)
+                pressed.append(label)
+        except Exception:
+            pass
+    return pressed
+
+
+def _popup(page) -> str:
+    """Text and buttons of a form popup the agent pushed (it covers the input until it is filled or closed)."""
+    try:
+        return page.evaluate("""()=>{const p=document.querySelector('.Popup.active');if(!p)return '';
+            const b=[...p.querySelectorAll('button,[role=button],.Btn')].map(x=>x.innerText.trim()).filter(Boolean);
+            return (p.innerText||'').trim().slice(0,1500)+' || buttons: '+b.join(' | ')}""")
+    except Exception:
+        return ""
+
+
+def chat_form(click: str = "", fill: str = "") -> dict:
+    """Operate the agent's form popup: `fill` goes into its first text field, then the button named `click` is pressed."""
+    if _chat is None or not _chat.alive():
+        raise RuntimeError("no chat open: chat_open first")
+
+    def go(page):
+        if fill:
+            f = page.locator(".Popup.active textarea, .Popup.active input[type=text]")
+            if f.count():
+                f.first.fill(fill)
+        if click:
+            page.locator(".Popup.active").get_by_text(click, exact=True).first.click(timeout=5000)
+        page.wait_for_timeout(1500)
+        return _render(page, _fresh(_chat, page))
+    return _chat.call(go)
+
+
 def _type(page, text: str) -> None:
     ta = page.locator("textarea").first
     ta.click()
@@ -250,6 +314,7 @@ def _wait_reply(sess: ChatSession, page, wait_s: float) -> list[dict]:
     end, quiet_since, got = time.time() + wait_s, None, []
     while time.time() < end:
         page.wait_for_timeout(1500)
+        _auto_press(page)
         new = _fresh(sess, page)
         got += new
         if any(m["side"] == "them" for m in got):
@@ -266,6 +331,9 @@ def _render(page, msgs: list[dict]) -> dict:
     except Exception:
         pass
     h = _header(page)
+    form = _popup(page)
+    if form:
+        msgs = msgs + [{"side": "them", "text": "[FORM] " + form}]
     return {"talking_to": h, "human": _is_human(h), "new": [f"{'ICH' if m['side'] == 'me' else 'SUPPORT'}: {m['text']}" for m in msgs]}
 
 
@@ -313,10 +381,88 @@ def chat_human(max_tries: int = 8, wait_s: float = 25) -> dict:
             if _is_human(_header(page)):
                 break
             if not (_press_if(page, "Menschlicher Support") or _press_if(page, "Human Support")):
-                _type(page, "Human Support")
+                _type(page, "Human Support" if _ % 2 == 0 else "Kundendienstmitarbeiter")
             collected += _wait_reply(_chat, page, wait_s)
         return _render(page, collected)
     return _chat.call(go, timeout=max_tries * (wait_s + 30) + 120)
+
+
+def chat_press(text: str, wait_s: float = 120, nudge_after: float = 150, nudge: str = "") -> dict:
+    """Stay on the line for wait_s seconds: keep-alive buttons are pressed by themselves and, when the other side stays
+    silent for nudge_after seconds, `nudge` (if given) is sent. Returns everything that came in. `text` is sent first when not empty."""
+    if _chat is None or not _chat.alive():
+        raise RuntimeError("no chat open: chat_open first")
+
+    def go(page):
+        _fresh(_chat, page)
+        if text:
+            _type(page, text)
+        end, last_them, got = time.time() + wait_s, time.time(), []
+        last_ping = time.time()
+        while time.time() < end:
+            page.wait_for_timeout(2000)
+            _auto_press(page)
+            new = _fresh(_chat, page)
+            got += new
+            if any(m["side"] == "them" for m in new):
+                last_them = time.time()
+            elif nudge and time.time() - last_them > nudge_after:
+                _type(page, nudge)
+                last_them = time.time()
+            if time.time() - last_ping > PING_S:
+                _type(page, ".")
+                last_ping = time.time()
+        return _render(page, got)
+    return _chat.call(go, timeout=wait_s + 120)
+
+
+def chat_case(case: str, answer: str, minutes: float = 15, nudge: str = "") -> dict:
+    """The whole contact in one call, with nobody to be slow: ask for a human, send `case` once the person has joined,
+    answer every question of theirs (a message ending in "?") at once with `answer`, press the keep-alive buttons and
+    nudge on silence. If the human leaves the chat is opened again. Returns the whole transcript."""
+    if _chat is None or not _chat.alive():
+        raise RuntimeError("no chat open: chat_open first")
+
+    def go(page):
+        end, got, sent_case, tries = time.time() + minutes * 60, [], False, 0
+        last_them, answered, last_ping = time.time(), 0, time.time()
+        while time.time() < end:
+            page.wait_for_timeout(2000)
+            _auto_press(page)
+            new = _fresh(_chat, page)
+            got += new
+            them = [m for m in new if m["side"] == "them"]
+            if them:
+                last_them = time.time()
+            if not _is_human(_header(page)):
+                sent_case = False
+                if time.time() - last_them > 25 or tries == 0:
+                    if not (_press_if(page, "Menschlicher Support") or _press_if(page, "Human Support")):
+                        _type(page, "Human Support" if tries % 2 == 0 else "Kundendienstmitarbeiter")
+                    tries += 1
+                    last_them = time.time()
+                continue
+            if not sent_case:
+                page.wait_for_timeout(4000)
+                got += _fresh(_chat, page)
+                _type(page, case)
+                sent_case, last_them = True, time.time()
+                continue
+            ask = [m for m in them if m["text"].rstrip().endswith("?") and "Kategoriename" not in m["text"]]
+            if ask and answer:
+                _type(page, answer)
+                answered += 1
+            elif nudge and time.time() - last_them > 150:
+                _type(page, nudge)
+                last_them = time.time()
+            if time.time() - last_ping > PING_S:
+                _type(page, ".")
+                last_ping = time.time()
+            if any("fallnummer" in m["text"].lower() or "wiedereröffnet" in m["text"].lower() for m in them):
+                got += _wait_reply(_chat, page, 20)
+                break
+        return _render(page, got)
+    return _chat.call(go, timeout=minutes * 60 + 180)
 
 
 def chat_close() -> str:
