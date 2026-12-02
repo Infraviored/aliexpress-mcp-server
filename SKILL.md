@@ -151,6 +151,7 @@ adds delivery date and tracking for open orders. Cancelled orders are hidden unl
   yourself, do not ask the user. `.venv/bin/python captcha.py start` in the background, Read the
   numbered picture, `captcha.py answer <tile numbers>`, Read the next picture, repeat until
   `passed` (`v` when new tiles keep coming and none match). Then tell the user it passed.
+- Complaints and support: `dispute_status` reads a return/refund case (status, the reason given, evidence, what the page still allows, the history). A closed case offers no appeal on the page; the way on is the support chat. `support_chat` (open, human, send, read, close) talks to customer service: the first contact is a bot (Eva) that must hear "Human Support" until a person answers (`human` does it). Write in the user's words and facts only (order, dates, tracking, evidence already uploaded); state legal grounds only where they are certain, never invent paragraphs. Never order, pay or cancel through it. Close the chat when done: it holds the browser profile.
 - Login: never ask the user to log in. Every cart tool first asks AliExpress whether the saved session is
   alive (the order list answers "expired" for a guest, the cart does not) and, if not, runs `login.py`:
   the profile has the account and its saved password, the script opens it on a virtual screen, types the
