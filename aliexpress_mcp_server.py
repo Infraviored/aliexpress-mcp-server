@@ -3999,7 +3999,8 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
 
     Args:
         action: open (start the chat) | human (ask for a human until one is on the line) | send (a message; returns the
-            answer) | read (what came in meanwhile; a human can take minutes) | stay (stay on the
+            answer) | read (what came in meanwhile; a human can take minutes) | case (the whole contact in one call for wait_s seconds: asks for a
+            human, sends `text`, answers their questions at once, presses the buttons, pings a dot every 45 s) | stay (stay on the
             line for wait_s seconds: presses the keep-alive buttons itself and, when the person goes quiet, sends `text` as
             a nudge) | close. Every wait presses "Weiter chatten" and the agent's "continue?" Ja button by itself, because
             AliExpress closes the chat after about 5 minutes without a click.
@@ -4020,6 +4021,12 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
             r = support.chat_send(text.strip(), float(wait_s))
         elif action == "read":
             r = support.chat_read(float(wait_s))
+        elif action == "case":
+            if not text.strip():
+                return "case needs text: the case, sent once a person has joined."
+            r = support.chat_case(text.strip(), "Ja, genau das. Bitte lesen Sie meine erste Nachricht zum Fall und öffnen Sie ihn wieder.",
+                                  minutes=max(1.0, wait_s / 60),
+                                  nudge="Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
         elif action == "stay":
             r = support.chat_press("", float(wait_s), nudge=text.strip() or
                                    "Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
