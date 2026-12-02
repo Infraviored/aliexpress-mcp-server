@@ -232,14 +232,30 @@ PING_S = 45  # a single dot, so the platform sees us as present while the agent 
 _KEEPALIVE = ("Weiter chatten", "Ja")
 
 
+def _yes_ok(page) -> bool:
+    """Ja is right for "continue with this topic?" and for "is it about this order?" when the order is the Tesla film."""
+    try:
+        t = page.locator(".Message").last.inner_text() or ""
+    except Exception:
+        return False
+    return "weiterhin" in t or ("Anfrage zu dieser Bestellung" in t and "Tesla" in t)
+
+
 def _auto_press(page) -> list[str]:
     """Click what AliExpress waits for, or it closes the chat "for no answer" after about 5 minutes."""
     pressed = []
+    try:  # "Willkommen zurück. Bitte aktualisieren Sie die aktuelle Seite" blocks the input until confirmed
+        dlg = page.locator(".Popup.active").get_by_text("Bestimmen", exact=True)
+        if dlg.count():
+            dlg.first.click(timeout=2000)
+            pressed.append("Bestimmen")
+    except Exception:
+        pass
     for label in _KEEPALIVE:
         loc = page.get_by_text(label, exact=True)
         try:
             n = loc.count()
-            if n and (label != "Ja" or "weiterhin" in (page.locator(".Message").last.inner_text() or "")):
+            if n and (label != "Ja" or _yes_ok(page)):
                 loc.last.click(timeout=2000)
                 pressed.append(label)
         except Exception:
