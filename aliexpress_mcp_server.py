@@ -3966,6 +3966,67 @@ def kombi_check(list_name: str = "", rank_top: int = 4, max_lines: int = 12, ski
     return _job_result(job_id, "kombi", lambda progress: _kombi_run(list_name, rank_top, max_lines, skip, progress))
 
 
+@tool()
+def dispute_status(case_url: str = "", order_id: str = "") -> str:
+    """
+    A return/refund case as AliExpress shows it: status, the reason it gives the buyer, the claim reason, the evidence
+    already uploaded, which actions the page still offers (appeal, re-apply, contact seller) and the whole history
+    (what was proposed, uploaded and decided, with dates). Read-only. Needs the case page URL
+    (…/reverse-pages/detail.html?…tradeOrderLineId=…&reverseOrderLineId=…) or an order id.
+    Takes about 40 s (a real browser). Not while the support chat is open.
+
+    Args:
+        case_url: the case page URL.
+        order_id: the order id, when the URL is not at hand.
+    """
+    if (g := _login_guard()):
+        return g
+    import support
+    try:
+        r = support.read_case(case_url, order_id)
+    except Exception as e:
+        return f"Could not read the case: {e}"
+    return json.dumps(r["case"], ensure_ascii=False, indent=1) + "\n\nHISTORY (newest first):\n" + r["history"]
+
+
+@tool()
+def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
+    """
+    Talk to AliExpress customer service (the chat of the help center). Only ever the user's own words, never orders or
+    pays. The first contact is a bot (Eva, "24/7 KI") that must be told "Human Support" again and again until a person
+    answers: `human` does that. One chat stays open between calls (it holds the browser profile, so dispute_status and
+    login wait until `close`); it closes itself after 40 minutes without use.
+
+    Args:
+        action: open (start the chat) | human (ask for a human until one is on the line) | send (a message; returns the
+            answer) | read (what came in meanwhile; a human can take minutes) | close.
+        text: the message for `send`. Plain text, one message per call (long texts are fine; the chat takes ~2000 characters).
+        wait_s: how long `send` and `read` wait for the other side.
+    """
+    import support
+    try:
+        if action == "open":
+            if (g := _login_guard()):
+                return g
+            r = support.chat_open()
+        elif action == "human":
+            r = support.chat_human()
+        elif action == "send":
+            if not text.strip():
+                return "send needs text."
+            r = support.chat_send(text.strip(), float(wait_s))
+        elif action == "read":
+            r = support.chat_read(float(wait_s))
+        elif action == "close":
+            return support.chat_close()
+        else:
+            return "action must be open, human, send, read or close."
+    except Exception as e:
+        return f"Support chat: {e}"
+    head = f"[talking to: {r['talking_to']} | human on the line: {'yes' if r['human'] else 'no'}]"
+    return head + "\n" + ("\n".join(r["new"]) if r["new"] else "(nothing new)")
+
+
 def _plan_store() -> dict:
     try:
         return json.loads(PLANS_FILE.read_text())
