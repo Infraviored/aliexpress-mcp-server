@@ -41,3 +41,58 @@ def test_stay_needs_open_chat():
     import pytest, support
     with pytest.raises(RuntimeError):
         support.chat_press("", 1)
+
+
+def test_may_press_rules():
+    mp = support._may_press
+    assert mp("Bestimmen", "", "Bitte aktualisieren Sie die Seite || buttons: Bestimmen")
+    assert not mp("Bestimmen", "", "")
+    assert not mp("Bestimmen", "", "Etwas anderes")
+    assert mp("Weiter chatten", "", "")
+    assert mp("Ja", "Möchten Sie weiterhin zu diesem Thema chatten?", "")
+    assert mp("Ja", "Ist Ihre Anfrage zu dieser Bestellung: Tesla Film?", "")
+    assert not mp("Ja", "Anfrage zu dieser Bestellung: Kabel", "")
+    assert not mp("Ja", "Hallo", "")
+    assert not mp("Nein", "weiterhin", "aktualisieren")
+
+
+def test_may_press_blacklist_beats_every_rule():
+    for label in ("Jetzt kaufen", "Bezahlen", "Zahlung", "Bestellen", "Place ORDER", "Pay now", "Buy", "Checkout"):
+        assert not support._may_press(label, "weiterhin", "aktualisieren")
+        assert support._blacklisted(label)
+    assert not support._blacklisted("Weiter chatten")
+
+
+def test_is_human_matches_whole_tokens():
+    assert support._is_human("Steven Kundendienst")
+    assert support._is_human("Neva")
+    assert not support._is_human("Eva 24/7 KI")
+    assert not support._is_human("Support Bot")
+    assert not support._is_human("AI Assistant")
+
+
+def test_echo_is_not_a_case_number_announcement():
+    assert support._is_echo("Ja, genau das. Bitte lesen Sie meine erste Nachricht", [support.CASE_ANSWER])
+    assert not support._is_echo("Ihre Fallnummer lautet 123", [support.CASE_ANSWER, ""])
+
+
+def test_call_raises_when_worker_is_gone():
+    import queue, threading, pytest
+    s = support.ChatSession.__new__(support.ChatSession)
+    s._jobs, s._last_use = queue.Queue(), 0
+    s._thread = threading.Thread(target=lambda: None)
+    s._thread.start(); s._thread.join()
+    with pytest.raises(RuntimeError):
+        s.call(lambda p: 1, timeout=30)
+
+
+def test_call_detects_worker_exit_while_waiting():
+    import queue, threading, time, pytest
+    s = support.ChatSession.__new__(support.ChatSession)
+    s._jobs, s._last_use = queue.Queue(), 0
+    s._thread = threading.Thread(target=lambda: time.sleep(0.3))
+    s._thread.start()
+    t = time.time()
+    with pytest.raises(RuntimeError):
+        s.call(lambda p: 1, timeout=30)
+    assert time.time() - t < 5
