@@ -151,6 +151,8 @@ def _e(s) -> str:
 
 # The account currency; the server sets it from ALIEXPRESS_CURRENCY.
 CURRENCY = "EUR"
+# Kombi-Knaller: a tab's order carries no import charge from this many checked pieces (the server uses it too).
+COMBO_MIN_PIECES = 3
 
 
 def eur(x: float) -> str:
@@ -282,11 +284,11 @@ def _combo_section(c: dict) -> str:
                 f'{_need_link(it["url"], it["need"], it["title"])}<div class="meta"><span>{it["qty"]}× {_e(it["variant"])}</span>{chips}</div></div>'
                 f'<div class="money"><b>{eur(it["cost"])}</b></div></div>')
     rows = c["rows"]
-    covered = c["pieces"] >= 3
+    covered = c["pieces"] >= COMBO_MIN_PIECES
     out = [f'<div class="lh g"><span><b>Kombi-Knaller-Korb</b> <span class="eyebrow">{_teile(len(rows))} · '
-           f'eigene Kasse, ab 3 Stück ohne Einfuhrabgabe</span></span><span class="num">{eur(c["goods"])}</span></div>',
+           f'eigene Kasse, ab {COMBO_MIN_PIECES} Stück ohne Einfuhrabgabe</span></span><span class="num">{eur(c["goods"])}</span></div>',
            f'<div class="note{"" if covered else " warn"}"><p>Angehakt: {c["pieces"]} Stück, Ware {eur(c["goods"])}. '
-           + ("Ab 3 Stück: keine Einfuhrabgabe." if covered else "Unter 3 Stück: die Einfuhrabgabe ist NICHT gedeckt.")
+           + (f"Ab {COMBO_MIN_PIECES} Stück: keine Einfuhrabgabe." if covered else f"Unter {COMBO_MIN_PIECES} Stück: die Einfuhrabgabe ist NICHT gedeckt.")
            + " Dieser Korb wird getrennt vom Hauptkorb bestellt, die Summe oben gilt nur für den Hauptkorb.</p></div>",
            f'<div class="rows">{"".join(row(it) for it in rows)}</div>']
     for rd in c.get("rounds") or []:
@@ -622,7 +624,7 @@ section[data-cat] .rows { display: block; background: none; border: 0; border-ra
 
 _DECIDE_JS = r"""<script>
 (function () {
-  var NAME = __NAME__, LIST_NAME = __LIST_NAME__, TH = __TH__, CS = __CS__;
+  var NAME = __NAME__, LIST_NAME = __LIST_NAME__, TH = __TH__, CS = __CS__, MIN_PIECES = __MINP__;
   var T = document.title, key = "decide:" + NAME, saved = {};
   try { saved = JSON.parse(localStorage.getItem(key) || "{}"); } catch (e) {}
   var rows = [].slice.call(document.querySelectorAll(".row.dec"));
@@ -642,10 +644,10 @@ _DECIDE_JS = r"""<script>
   }
   rows.forEach(function (r) { if (r.dataset.replaces && st(r) === "yes") exclusive(r); });
   var total = 0, stEl = document.getElementById("sb-state"), send = document.getElementById("sb-send");
-  function tabs() {   // Kombi-Knaller: a tab (customs category) is its own order, free of import charge from 3 checked pieces
+  function tabs() {   // Kombi-Knaller: a tab (customs category) is its own order, free of import charge from MIN_PIECES checked pieces
     var pcs = {};
     rows.forEach(function (r) { if (r.dataset.tab && st(r) === "yes") pcs[r.dataset.tab] = (pcs[r.dataset.tab] || 0) + Math.round(parseFloat(r.dataset.pk) * qty(r)); });
-    rows.forEach(function (r) { if (r.dataset.tab) r._duty = (pcs[r.dataset.tab] || 0) >= 3 ? 0 : parseFloat(r.dataset.dfull); });
+    rows.forEach(function (r) { if (r.dataset.tab) r._duty = (pcs[r.dataset.tab] || 0) >= MIN_PIECES ? 0 : parseFloat(r.dataset.dfull); });
   }
   function dutyOf(r) { return r.dataset.tab && r._duty !== undefined ? r._duty : parseFloat(r.dataset.d); }
   function calc() {
@@ -1114,6 +1116,6 @@ def decide_page(name: str, title: str, subtitle: str, facts: list[dict], notes: 
                '<p class="why" id="sb-note" hidden></p></div></div>')
     js = (_DECIDE_JS.replace("__NAME__", json.dumps(name).replace("</", "<\\/"))
           .replace("__LIST_NAME__", json.dumps(list_name).replace("</", "<\\/"))
-          .replace("__TH__", repr(float(choice_threshold))).replace("__CS__", repr(float(choice_ship))))
+          .replace("__TH__", repr(float(choice_threshold))).replace("__CS__", repr(float(choice_ship))).replace("__MINP__", str(int(COMBO_MIN_PIECES))))
     out.append(js)
     return _page(title, _DECIDE_CSS + "\n" + "\n".join(out))
