@@ -10,6 +10,7 @@ Auth: Session cookies from MCP Auth Bridge extension at
 """
 
 import base64
+import collections
 import datetime
 import fcntl
 import gzip
@@ -582,16 +583,11 @@ def _combo_disk_load() -> dict[str, float]:
 
 
 def _combo_disk_store(item_id: str) -> None:
-    import tempfile
     with _COMBO_WRITE_LOCK:
         try:
             data = _combo_disk_load()
             data[str(item_id)] = time.time()
-            _COMBO_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=_COMBO_FILE.parent, prefix=_COMBO_FILE.name + ".", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            os.replace(tmp, _COMBO_FILE)
+            private.write_json(_COMBO_FILE, data)
         except OSError:
             pass
 
@@ -617,14 +613,19 @@ def _remember_combo(item_id: str) -> None:
 # per tab and only a tab with 3+ checked pieces is free of the import charge.
 _HS_FILE = Path(os.environ.get("ALIEXPRESS_HS_CACHE", str(CREDENTIALS_PATH.parent / "aliexpress-hs-cache.json")))
 _HS_BY_ITEM: dict[str, str] = {}
+_HS_LOADED = False
 
 
 def _hs_load() -> dict[str, str]:
-    if not _HS_BY_ITEM:
+    global _HS_LOADED
+    if not _HS_LOADED:
+        _HS_LOADED = True
         try:
             _HS_BY_ITEM.update(json.loads(_HS_FILE.read_text()))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError) as e:
+            print(f"warning: could not read the customs-code cache {_HS_FILE}: {e}", file=sys.stderr)
     return _HS_BY_ITEM
 
 
@@ -635,8 +636,7 @@ def _remember_hs(lines: list[dict]) -> None:
         return
     known.update(new)
     try:
-        _HS_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _HS_FILE.write_text(json.dumps(known))
+        private.write_json(_HS_FILE, known)
     except OSError:
         pass
 
@@ -2295,6 +2295,16 @@ def _choice_basket(picks: list[dict], extra_choice: float = 0.0) -> tuple[float,
     return goods, threshold, fee
 
 
+def _tab_pieces(ways) -> collections.Counter:
+    """Per Kombi tab, the most pieces any one of the Kombi `ways` carries (one way: its own pieces)."""
+    out: collections.Counter = collections.Counter()
+    for w in ways:
+        if w.get("combo"):
+            t = _combo_tab(w["offer"]["item_id"])
+            out[t] = max(out[t], w["pieces"])
+    return out
+
+
 def _plan(specs: list[dict], day_cost: float = DAY_COST, extra_choice: float = 0.0) -> dict:
     """
     Best offer per list item, then the basket: Choice threshold, store
@@ -2358,35 +2368,28 @@ def _plan(specs: list[dict], day_cost: float = DAY_COST, extra_choice: float = 0
                     p["others"].append(w)
             p["way"] = best
 
-    def combo_all(on_of) -> None:
+    def combo_all(enabled: set[str]) -> None:
         for p in picks:
             for w in p["options"]:
-                on = on_of(_combo_tab(w["offer"]["item_id"])) if w.get("combo") else False
+                on = bool(w.get("combo")) and _combo_tab(w["offer"]["item_id"]) in enabled
                 if on or w["pieces"] < COMBO_MIN_PIECES:     # a way of 3+ pieces carries the combo order by itself
                     _combo_free(w, on)
 
     # Kombi-Knaller: each TAB (customs category) is its own order and carries no import charge from 3 checked
     # pieces. Price the Kombi offers of a tab that way when the best Kombi offers of the list reach 3 pieces
     # in that tab, and take the charge back for a tab where the picks end up with fewer.
-    reach: dict[str, int] = {}
+    reach: collections.Counter = collections.Counter()
     for p in picks:
-        by_tab: dict[str, int] = {}
-        for w in p["options"]:
-            if w.get("combo"):
-                t = _combo_tab(w["offer"]["item_id"])
-                by_tab[t] = max(by_tab.get(t, 0), w["pieces"])
-        for t, n in by_tab.items():
-            reach[t] = reach.get(t, 0) + n
-    combo_all(lambda tab: reach.get(tab, 0) >= COMBO_MIN_PIECES)
+        reach.update(_tab_pieces(p["options"]))
+    reachable = {t for t, n in reach.items() if n >= COMBO_MIN_PIECES}
+    combo_all(reachable)
     select()
-    got: dict[str, int] = {}
+    got: collections.Counter = collections.Counter()
     for p in picks:
-        if p["way"].get("combo"):
-            t = _combo_tab(p["way"]["offer"]["item_id"])
-            got[t] = got.get(t, 0) + p["way"]["pieces"]
-    short = {t for t, n in reach.items() if n >= COMBO_MIN_PIECES and got.get(t, 0) < COMBO_MIN_PIECES}
+        got.update(_tab_pieces([p["way"]]))
+    short = {t for t in reachable if got[t] < COMBO_MIN_PIECES}
     if short:
-        combo_all(lambda tab: tab not in short and reach.get(tab, 0) >= COMBO_MIN_PIECES)
+        combo_all(reachable - short)
         select()
     for p in picks:
         if p["way"].get("combo") and not p["way"].get("combo_free"):
