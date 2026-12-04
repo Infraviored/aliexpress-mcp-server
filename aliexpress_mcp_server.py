@@ -10,6 +10,7 @@ Auth: Session cookies from MCP Auth Bridge extension at
 """
 
 import base64
+import collections
 import datetime
 import fcntl
 import gzip
@@ -582,16 +583,11 @@ def _combo_disk_load() -> dict[str, float]:
 
 
 def _combo_disk_store(item_id: str) -> None:
-    import tempfile
     with _COMBO_WRITE_LOCK:
         try:
             data = _combo_disk_load()
             data[str(item_id)] = time.time()
-            _COMBO_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=_COMBO_FILE.parent, prefix=_COMBO_FILE.name + ".", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            os.replace(tmp, _COMBO_FILE)
+            private.write_json(_COMBO_FILE, data)
         except OSError:
             pass
 
@@ -617,14 +613,19 @@ def _remember_combo(item_id: str) -> None:
 # per tab and only a tab with 3+ checked pieces is free of the import charge.
 _HS_FILE = Path(os.environ.get("ALIEXPRESS_HS_CACHE", str(CREDENTIALS_PATH.parent / "aliexpress-hs-cache.json")))
 _HS_BY_ITEM: dict[str, str] = {}
+_HS_LOADED = False
 
 
 def _hs_load() -> dict[str, str]:
-    if not _HS_BY_ITEM:
+    global _HS_LOADED
+    if not _HS_LOADED:
+        _HS_LOADED = True
         try:
             _HS_BY_ITEM.update(json.loads(_HS_FILE.read_text()))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError) as e:
+            print(f"warning: could not read the customs-code cache {_HS_FILE}: {e}", file=sys.stderr)
     return _HS_BY_ITEM
 
 
@@ -635,8 +636,7 @@ def _remember_hs(lines: list[dict]) -> None:
         return
     known.update(new)
     try:
-        _HS_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _HS_FILE.write_text(json.dumps(known))
+        private.write_json(_HS_FILE, known)
     except OSError:
         pass
 
@@ -651,7 +651,7 @@ def _combo_tab(item_id: str) -> str:
 # Items seen as "Kombi-Knaller" in a search: the planner prices them without import
 # charge when 3+ pieces of such items go into the combo cart together.
 COMBO_ITEMS: set[str] = set(_combo_disk_load().keys())
-COMBO_MIN_PIECES = 3
+COMBO_MIN_PIECES = report.COMBO_MIN_PIECES
 # Lines the combo checkout takes per order ("Limit exceeded, remove N items"); 0 = not measured.
 COMBO_MAX_LINES = int(os.environ.get("ALIEXPRESS_COMBO_MAX_LINES", "0"))
 
@@ -2295,6 +2295,16 @@ def _choice_basket(picks: list[dict], extra_choice: float = 0.0) -> tuple[float,
     return goods, threshold, fee
 
 
+def _tab_pieces(ways) -> collections.Counter:
+    """Per Kombi tab, the most pieces any one of the Kombi `ways` carries (one way: its own pieces)."""
+    out: collections.Counter = collections.Counter()
+    for w in ways:
+        if w.get("combo"):
+            t = _combo_tab(w["offer"]["item_id"])
+            out[t] = max(out[t], w["pieces"])
+    return out
+
+
 def _plan(specs: list[dict], day_cost: float = DAY_COST, extra_choice: float = 0.0) -> dict:
     """
     Best offer per list item, then the basket: Choice threshold, store
@@ -2358,35 +2368,28 @@ def _plan(specs: list[dict], day_cost: float = DAY_COST, extra_choice: float = 0
                     p["others"].append(w)
             p["way"] = best
 
-    def combo_all(on_of) -> None:
+    def combo_all(enabled: set[str]) -> None:
         for p in picks:
             for w in p["options"]:
-                on = on_of(_combo_tab(w["offer"]["item_id"])) if w.get("combo") else False
+                on = bool(w.get("combo")) and _combo_tab(w["offer"]["item_id"]) in enabled
                 if on or w["pieces"] < COMBO_MIN_PIECES:     # a way of 3+ pieces carries the combo order by itself
                     _combo_free(w, on)
 
     # Kombi-Knaller: each TAB (customs category) is its own order and carries no import charge from 3 checked
     # pieces. Price the Kombi offers of a tab that way when the best Kombi offers of the list reach 3 pieces
     # in that tab, and take the charge back for a tab where the picks end up with fewer.
-    reach: dict[str, int] = {}
+    reach: collections.Counter = collections.Counter()
     for p in picks:
-        by_tab: dict[str, int] = {}
-        for w in p["options"]:
-            if w.get("combo"):
-                t = _combo_tab(w["offer"]["item_id"])
-                by_tab[t] = max(by_tab.get(t, 0), w["pieces"])
-        for t, n in by_tab.items():
-            reach[t] = reach.get(t, 0) + n
-    combo_all(lambda tab: reach.get(tab, 0) >= COMBO_MIN_PIECES)
+        reach.update(_tab_pieces(p["options"]))
+    reachable = {t for t, n in reach.items() if n >= COMBO_MIN_PIECES}
+    combo_all(reachable)
     select()
-    got: dict[str, int] = {}
+    got: collections.Counter = collections.Counter()
     for p in picks:
-        if p["way"].get("combo"):
-            t = _combo_tab(p["way"]["offer"]["item_id"])
-            got[t] = got.get(t, 0) + p["way"]["pieces"]
-    short = {t for t, n in reach.items() if n >= COMBO_MIN_PIECES and got.get(t, 0) < COMBO_MIN_PIECES}
+        got.update(_tab_pieces([p["way"]]))
+    short = {t for t in reachable if got[t] < COMBO_MIN_PIECES}
     if short:
-        combo_all(lambda tab: tab not in short and reach.get(tab, 0) >= COMBO_MIN_PIECES)
+        combo_all(reachable - short)
         select()
     for p in picks:
         if p["way"].get("combo") and not p["way"].get("combo_free"):
@@ -4008,34 +4011,42 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
         wait_s: how long `send` and `read` wait for the other side.
     """
     import support
+    nudge_default = support.NUDGE_DEFAULT
+
+    class Refuse(Exception):
+        """Our own refusal; its message is the answer."""
+
+    def need_text(msg):
+        if not text.strip():
+            raise Refuse(msg)
+        return text.strip()
+
+    def do_open():
+        if (g := _login_guard()):
+            raise Refuse(g)
+        return support.chat_open()
+
+    actions = {
+        "open": do_open,
+        "human": support.chat_human,
+        "send": lambda: support.chat_send(need_text("send needs text."), float(wait_s)),
+        "read": lambda: support.chat_read(float(wait_s)),
+        "case": lambda: support.chat_case(
+            need_text("case needs text: the case, sent once a person has joined."), support.CASE_ANSWER,
+            minutes=max(1.0, wait_s / 60), nudge=nudge_default),
+        "stay": lambda: support.chat_press("", float(wait_s), nudge=text.strip() or nudge_default),
+        "close": support.chat_close,
+    }
+    if action not in actions:
+        return f"action must be {', '.join(list(actions)[:-1])} or {list(actions)[-1]}."
     try:
-        if action == "open":
-            if (g := _login_guard()):
-                return g
-            r = support.chat_open()
-        elif action == "human":
-            r = support.chat_human()
-        elif action == "send":
-            if not text.strip():
-                return "send needs text."
-            r = support.chat_send(text.strip(), float(wait_s))
-        elif action == "read":
-            r = support.chat_read(float(wait_s))
-        elif action == "case":
-            if not text.strip():
-                return "case needs text: the case, sent once a person has joined."
-            r = support.chat_case(text.strip(), "Ja, genau das. Bitte lesen Sie meine erste Nachricht zum Fall und öffnen Sie ihn wieder.",
-                                  minutes=max(1.0, wait_s / 60),
-                                  nudge="Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
-        elif action == "stay":
-            r = support.chat_press("", float(wait_s), nudge=text.strip() or
-                                   "Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
-        elif action == "close":
-            return support.chat_close()
-        else:
-            return "action must be open, human, send, read, stay or close."
+        r = actions[action]()
+    except Refuse as e:
+        return str(e)
     except Exception as e:
         return f"Support chat: {e}"
+    if isinstance(r, str):
+        return r
     head = f"[talking to: {r['talking_to']} | human on the line: {'yes' if r['human'] else 'no'}]"
     return head + "\n" + ("\n".join(r["new"]) if r["new"] else "(nothing new)")
 
@@ -4215,10 +4226,10 @@ def _combo_text(cookies: dict[str, str], cart: dict, lines: Optional[list[dict]]
     out = [f"## Kombi-Knaller cart ({COMBO}): {len(ok)} valid line(s) of {len(lines)}, {len(pick)} checked = {pieces} pcs, "
            f"{total:.2f} {CURRENCY} goods. Order it on its page: {ch.get('url') or ''}",
            "The page keeps ONE basket PER TAB (customs category) and opens on some other tab, so it looks empty: "
-           "tell the user which tab to open. Each tab is its own order; 3+ checked pieces in that tab cover its import charge."]
+           f"tell the user which tab to open. Each tab is its own order; {COMBO_MIN_PIECES}+ checked pieces in that tab cover its import charge."]
     for tab, lns in _combo_tabs(lines).items():
         n = sum(ln["qty"] for ln in lns if ln["valid"] and ln["checked"])
-        out.append(f"### Tab „{tab}“: {n} checked pcs — " + ("import charge covered" if n >= 3 else "fewer than 3: import charge NOT covered"))
+        out.append(f"### Tab „{tab}“: {n} checked pcs — " + ("import charge covered" if n >= COMBO_MIN_PIECES else f"fewer than {COMBO_MIN_PIECES}: import charge NOT covered"))
         out += [f"- cart_id {ln['cart_id']}: {ln['qty']}× {ln['variant'][:30]} — {ln['title'][:50]}, {ln['price']} each, "
                 + ("checked" if ln["checked"] else "unchecked") + ("" if ln["valid"] else ", INVALID") for ln in lns]
     return "\n".join(out)
@@ -4387,7 +4398,7 @@ def _select(cookies: dict[str, str], want: list[str], only: bool = False,
         pieces = sum(ln["qty"] for ln in pick)
         out.append(f"Kombi-Knaller cart now: {len(pick)} line(s) checked = {pieces} pcs, goods "
                    f"{sum((ln['price'] or 0) * ln['qty'] for ln in pick):.2f} {CURRENCY}; "
-                   + ("3+ pieces: no import charge." if pieces >= 3 else "fewer than 3 pieces: the import charge is NOT covered.")
+                   + (f"{COMBO_MIN_PIECES}+ pieces: no import charge." if pieces >= COMBO_MIN_PIECES else f"fewer than {COMBO_MIN_PIECES} pieces: the import charge is NOT covered.")
                    + " It is ordered on its own page (view_cart shows the link).")
     elif s.get("total") is not None:
         out.append(f"Cart page now: {sum(1 for ln in after['lines'] if ln['checked'])} line(s) checked, "
@@ -4661,7 +4672,7 @@ def add_to_cart(item_id: str, sku_id: str, quantity: int = 1, list_name: str = "
             return (f"ERROR: item {item_id} went into the Kombi-Knaller cart as cart_id {cid} but AliExpress lists it as NOT AVAILABLE "
                     "(usually not deliverable to the selected address). It cannot be ordered: do not count it, pick another offer.")
         return (f"Added to the Kombi-Knaller cart: {line['qty']} × {line['title'][:50]} ({line['variant']}), {line['price']} each, "
-                + ("checked" if line["checked"] else "NOT checked") + f", cart_id {cid}. 3+ pieces there pay no import charge."
+                + ("checked" if line["checked"] else "NOT checked") + f", cart_id {cid}. {COMBO_MIN_PIECES}+ pieces there pay no import charge."
                 if line else f"Added item {item_id} to the Kombi-Knaller cart, cart_id {cid} (view_cart shows it).")
     if list_name:
         tag = {"list": list_name.strip(), "need": need}
@@ -5468,7 +5479,7 @@ def _decide_run(name, title, list_name, opinions, check_deals, approved_alternat
                     found.append(f"- {line} - not verified yet" + (" (no match words on this line)" if nomatch else ""))
                     continue
                 found.append(f"- {line} - on the page")
-                kombi = "im Kombi-Knaller-Korb, ab 3 Teilen ohne Abgabe. " if w["combo"] else ""
+                kombi = f"im Kombi-Knaller-Korb, ab {COMBO_MIN_PIECES} Teilen ohne Abgabe. " if w["combo"] else ""
                 cards[-1]["default"] = "no"
                 if deal_of[ln["cart_id"]].get("now_parts"):
                     cards[-1]["parts"] = deal_of[ln["cart_id"]]["now_parts"]
