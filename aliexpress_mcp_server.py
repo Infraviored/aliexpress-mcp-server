@@ -651,7 +651,7 @@ def _combo_tab(item_id: str) -> str:
 # Items seen as "Kombi-Knaller" in a search: the planner prices them without import
 # charge when 3+ pieces of such items go into the combo cart together.
 COMBO_ITEMS: set[str] = set(_combo_disk_load().keys())
-COMBO_MIN_PIECES = 3
+COMBO_MIN_PIECES = report.COMBO_MIN_PIECES
 # Lines the combo checkout takes per order ("Limit exceeded, remove N items"); 0 = not measured.
 COMBO_MAX_LINES = int(os.environ.get("ALIEXPRESS_COMBO_MAX_LINES", "0"))
 
@@ -4011,34 +4011,42 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
         wait_s: how long `send` and `read` wait for the other side.
     """
     import support
+    nudge_default = support.NUDGE_DEFAULT
+
+    class Refuse(Exception):
+        """Our own refusal; its message is the answer."""
+
+    def need_text(msg):
+        if not text.strip():
+            raise Refuse(msg)
+        return text.strip()
+
+    def do_open():
+        if (g := _login_guard()):
+            raise Refuse(g)
+        return support.chat_open()
+
+    actions = {
+        "open": do_open,
+        "human": support.chat_human,
+        "send": lambda: support.chat_send(need_text("send needs text."), float(wait_s)),
+        "read": lambda: support.chat_read(float(wait_s)),
+        "case": lambda: support.chat_case(
+            need_text("case needs text: the case, sent once a person has joined."), support.CASE_ANSWER,
+            minutes=max(1.0, wait_s / 60), nudge=nudge_default),
+        "stay": lambda: support.chat_press("", float(wait_s), nudge=text.strip() or nudge_default),
+        "close": support.chat_close,
+    }
+    if action not in actions:
+        return f"action must be {', '.join(list(actions)[:-1])} or {list(actions)[-1]}."
     try:
-        if action == "open":
-            if (g := _login_guard()):
-                return g
-            r = support.chat_open()
-        elif action == "human":
-            r = support.chat_human()
-        elif action == "send":
-            if not text.strip():
-                return "send needs text."
-            r = support.chat_send(text.strip(), float(wait_s))
-        elif action == "read":
-            r = support.chat_read(float(wait_s))
-        elif action == "case":
-            if not text.strip():
-                return "case needs text: the case, sent once a person has joined."
-            r = support.chat_case(text.strip(), "Ja, genau das. Bitte lesen Sie meine erste Nachricht zum Fall und öffnen Sie ihn wieder.",
-                                  minutes=max(1.0, wait_s / 60),
-                                  nudge="Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
-        elif action == "stay":
-            r = support.chat_press("", float(wait_s), nudge=text.strip() or
-                                   "Bitte teilen Sie mir den Stand mit: Wurde der Fall wieder geöffnet, und wie lautet die Fallnummer?")
-        elif action == "close":
-            return support.chat_close()
-        else:
-            return "action must be open, human, send, read, stay or close."
+        r = actions[action]()
+    except Refuse as e:
+        return str(e)
     except Exception as e:
         return f"Support chat: {e}"
+    if isinstance(r, str):
+        return r
     head = f"[talking to: {r['talking_to']} | human on the line: {'yes' if r['human'] else 'no'}]"
     return head + "\n" + ("\n".join(r["new"]) if r["new"] else "(nothing new)")
 
@@ -4218,10 +4226,10 @@ def _combo_text(cookies: dict[str, str], cart: dict, lines: Optional[list[dict]]
     out = [f"## Kombi-Knaller cart ({COMBO}): {len(ok)} valid line(s) of {len(lines)}, {len(pick)} checked = {pieces} pcs, "
            f"{total:.2f} {CURRENCY} goods. Order it on its page: {ch.get('url') or ''}",
            "The page keeps ONE basket PER TAB (customs category) and opens on some other tab, so it looks empty: "
-           "tell the user which tab to open. Each tab is its own order; 3+ checked pieces in that tab cover its import charge."]
+           f"tell the user which tab to open. Each tab is its own order; {COMBO_MIN_PIECES}+ checked pieces in that tab cover its import charge."]
     for tab, lns in _combo_tabs(lines).items():
         n = sum(ln["qty"] for ln in lns if ln["valid"] and ln["checked"])
-        out.append(f"### Tab „{tab}“: {n} checked pcs — " + ("import charge covered" if n >= 3 else "fewer than 3: import charge NOT covered"))
+        out.append(f"### Tab „{tab}“: {n} checked pcs — " + ("import charge covered" if n >= COMBO_MIN_PIECES else f"fewer than {COMBO_MIN_PIECES}: import charge NOT covered"))
         out += [f"- cart_id {ln['cart_id']}: {ln['qty']}× {ln['variant'][:30]} — {ln['title'][:50]}, {ln['price']} each, "
                 + ("checked" if ln["checked"] else "unchecked") + ("" if ln["valid"] else ", INVALID") for ln in lns]
     return "\n".join(out)
@@ -4390,7 +4398,7 @@ def _select(cookies: dict[str, str], want: list[str], only: bool = False,
         pieces = sum(ln["qty"] for ln in pick)
         out.append(f"Kombi-Knaller cart now: {len(pick)} line(s) checked = {pieces} pcs, goods "
                    f"{sum((ln['price'] or 0) * ln['qty'] for ln in pick):.2f} {CURRENCY}; "
-                   + ("3+ pieces: no import charge." if pieces >= 3 else "fewer than 3 pieces: the import charge is NOT covered.")
+                   + (f"{COMBO_MIN_PIECES}+ pieces: no import charge." if pieces >= COMBO_MIN_PIECES else f"fewer than {COMBO_MIN_PIECES} pieces: the import charge is NOT covered.")
                    + " It is ordered on its own page (view_cart shows the link).")
     elif s.get("total") is not None:
         out.append(f"Cart page now: {sum(1 for ln in after['lines'] if ln['checked'])} line(s) checked, "
@@ -4664,7 +4672,7 @@ def add_to_cart(item_id: str, sku_id: str, quantity: int = 1, list_name: str = "
             return (f"ERROR: item {item_id} went into the Kombi-Knaller cart as cart_id {cid} but AliExpress lists it as NOT AVAILABLE "
                     "(usually not deliverable to the selected address). It cannot be ordered: do not count it, pick another offer.")
         return (f"Added to the Kombi-Knaller cart: {line['qty']} × {line['title'][:50]} ({line['variant']}), {line['price']} each, "
-                + ("checked" if line["checked"] else "NOT checked") + f", cart_id {cid}. 3+ pieces there pay no import charge."
+                + ("checked" if line["checked"] else "NOT checked") + f", cart_id {cid}. {COMBO_MIN_PIECES}+ pieces there pay no import charge."
                 if line else f"Added item {item_id} to the Kombi-Knaller cart, cart_id {cid} (view_cart shows it).")
     if list_name:
         tag = {"list": list_name.strip(), "need": need}
@@ -5471,7 +5479,7 @@ def _decide_run(name, title, list_name, opinions, check_deals, approved_alternat
                     found.append(f"- {line} - not verified yet" + (" (no match words on this line)" if nomatch else ""))
                     continue
                 found.append(f"- {line} - on the page")
-                kombi = "im Kombi-Knaller-Korb, ab 3 Teilen ohne Abgabe. " if w["combo"] else ""
+                kombi = f"im Kombi-Knaller-Korb, ab {COMBO_MIN_PIECES} Teilen ohne Abgabe. " if w["combo"] else ""
                 cards[-1]["default"] = "no"
                 if deal_of[ln["cart_id"]].get("now_parts"):
                     cards[-1]["parts"] = deal_of[ln["cart_id"]]["now_parts"]
