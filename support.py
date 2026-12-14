@@ -43,6 +43,8 @@ CASE_ANSWER = "Ja, genau das. Bitte lesen Sie meine erste Nachricht zum Fall und
 # German button texts and the guards for pressing them by itself.
 BTN_CONFIRM = "Bestimmen"          # "Willkommen zurück. Bitte aktualisieren Sie die aktuelle Seite" popup
 POPUP_CONFIRM_NEEDS = "aktualisieren"
+BTN_SUBMIT = "Absenden"             # the agent's contact-e-mail form; the address comes prefilled from the last contact
+POPUP_SUBMIT_NEEDS = "E-Mail-Kontaktadresse"
 BTN_KEEP = "Weiter chatten"
 BTN_YES = "Ja"
 YES_WHEN_ANY = ("weiterhin",)      # "continue with this topic?"
@@ -303,6 +305,8 @@ def _may_press(label: str, last_msg_text: str, popup_text: str) -> bool:
         return False
     if label == BTN_CONFIRM:
         return POPUP_CONFIRM_NEEDS in (popup_text or "")
+    if label == BTN_SUBMIT:
+        return POPUP_SUBMIT_NEEDS in (popup_text or "")
     if label == BTN_KEEP:
         return True
     if label == BTN_YES:
@@ -332,6 +336,7 @@ def _press_if(page, label: str) -> bool:
 # label -> where its button is looked for. "Ja" lives inside the last message, never anywhere else on the page.
 _AUTO_RULES = (
     (BTN_CONFIRM, lambda page: page.locator(".Popup.active").get_by_text(BTN_CONFIRM, exact=True)),
+    (BTN_SUBMIT, lambda page: page.locator(".Popup.active").get_by_text(BTN_SUBMIT, exact=True)),
     (BTN_KEEP, lambda page: page.get_by_text(BTN_KEEP, exact=True)),
     (BTN_YES, lambda page: page.locator(".Message").last.get_by_text(BTN_YES, exact=True)),
 )
