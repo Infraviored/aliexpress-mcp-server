@@ -440,9 +440,12 @@ def chat_form(click: str = "", fill: str = "") -> dict:
     """Operate the agent's form popup: `fill` goes into its first text field, then the button named `click` is pressed."""
     def go(sess, page):
         if fill:
-            f = page.locator(".Popup.active textarea, .Popup.active input[type=text]")
+            f = page.locator(".Popup.active textarea, .Popup.active input:not([type=checkbox]):not([type=radio])")
             if f.count():
                 f.first.fill(fill)
+                if not click:  # a search field: Enter runs it
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(1500)
         if click:
             loc = page.locator(".Popup.active").get_by_text(click, exact=True)
             if _blacklisted(click):
