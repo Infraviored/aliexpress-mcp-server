@@ -4003,7 +4003,7 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
     Args:
         action: open (start the chat) | human (ask for a human until one is on the line) | send (a message; returns the
             answer) | read (what came in meanwhile; a human can take minutes) | case (the whole contact in one call for wait_s seconds: asks for a
-            human, sends `text`, answers their questions at once, presses the buttons, pings a dot every 45 s) | stay (stay on the
+            human, sends `text`, answers their questions at once, presses the buttons, pings a dot every 45 s) | form (press the button named in `text` in the agent's form popup) | stay (stay on the
             line for wait_s seconds: presses the keep-alive buttons itself and, when the person goes quiet, sends `text` as
             a nudge) | close. Every wait presses "Weiter chatten" and the agent's "continue?" Ja button by itself, because
             AliExpress closes the chat after about 5 minutes without a click.
@@ -4035,6 +4035,7 @@ def support_chat(action: str, text: str = "", wait_s: int = 60) -> str:
             need_text("case needs text: the case, sent once a person has joined."), support.CASE_ANSWER,
             minutes=max(1.0, wait_s / 60), nudge=nudge_default),
         "stay": lambda: support.chat_press("", float(wait_s), nudge=text.strip() or nudge_default),
+        "form": lambda: support.chat_form(click=text.strip()),
         "close": support.chat_close,
     }
     if action not in actions:

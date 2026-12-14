@@ -364,7 +364,24 @@ def _popup(page) -> str:
         return ""
 
 
+def _dismiss_order_picker(page) -> None:
+    """The bot's "pick the order" card covers the input; close it (Escape, then its backdrop) before typing."""
+    pick = page.locator(".OrderSelectV2Card.active")
+    for _ in range(3):
+        if not pick.count():
+            return
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+        if pick.count():
+            try:
+                page.locator(".Backdrop.active").first.click(position={"x": 5, "y": 5}, timeout=2000)
+            except Exception:
+                pass
+            page.wait_for_timeout(500)
+
+
 def _type(page, text: str) -> None:
+    _dismiss_order_picker(page)
     ta = page.locator("textarea").first
     ta.click()
     ta.fill(text)
